@@ -176,6 +176,9 @@ app.add_middleware(
         "http://localhost:5173",
 
         "http://127.0.0.1:5173",
+         "http://localhost:5174",
+        
+        "http://127.0.0.1:5174",
 
     ],
 
@@ -325,9 +328,9 @@ def extract_json(text: str):
 
     # Remove markdown
 
-    text = text.replace("\`\`\`json", "")
+    text = text.replace("```json", "")
 
-    text = text.replace("\`\`\`", "")
+    text = text.replace("```", "")
 
     text = text.strip()
 
@@ -1656,63 +1659,86 @@ def extract_search_query(user_message: str):
 
 
 
+
 def extract_special_search_query(user_message: str):
-    text = user_message.strip()
+    text = user_message.strip().rstrip(" .!?")
+
+    # Remove wake word
+    text = re.sub(
+        r"^(?:hey\s+)?nexa[,\s:]+",
+        "",
+        text,
+        flags=re.IGNORECASE
+    ).strip()
+
     normalized = text.lower()
 
-    # Detect explicit Kannada Google searches first.
+    # ==========================================
+    # KANNADA GOOGLE SEARCH
+    # ==========================================
+
     if "ಗೂಗಲ್" in normalized and any(
-        word in normalized for word in ["ಹುಡುಕು", "ಹುಡುಕಿ", "ಹುಡುಕಲು"]
+        word in normalized
+        for word in ["ಹುಡುಕು", "ಹುಡುಕಿ", "ಹುಡುಕಲು"]
     ):
-        query = re.sub(r"ಗೂಗಲ್", "", text, flags=re.IGNORECASE)
-        query = re.sub(
-            r"ಹುಡುಕು|ಹುಡುಕಿ|ಹುಡುಕಲು",
-            "",
-            query
-        )
+        query = re.sub(r"ಗೂಗಲ್", "", text)
+        query = re.sub(r"ಹುಡುಕು|ಹುಡುಕಿ|ಹುಡುಕಲು", "", query)
         query = re.sub(r"ದಲ್ಲಿ|ನಲ್ಲಿ|ಗೆ", "", query)
         query = re.sub(r"[\u200c\u200d\ufeff]", "", query)
-        query = query.strip(" \t.,!?")
-        return "GOOGLE_SEARCH", query
 
-    # Detect explicit Kannada YouTube searches.
+        return "GOOGLE_SEARCH", " ".join(query.split()).strip(" \t.,!?")
+
+    # ==========================================
+    # KANNADA YOUTUBE SEARCH
+    # ==========================================
+
     if "ಯೂಟ್ಯೂಬ್" in normalized and any(
-        word in normalized for word in ["ಹುಡುಕು", "ಹುಡುಕಿ", "ಹುಡುಕಲು"]
+        word in normalized
+        for word in ["ಹುಡುಕು", "ಹುಡುಕಿ", "ಹುಡುಕಲು"]
     ):
-        query = re.sub(r"ಯೂಟ್ಯೂಬ್", "", text, flags=re.IGNORECASE)
-        query = re.sub(
-            r"ಹುಡುಕು|ಹುಡುಕಿ|ಹುಡುಕಲು",
-            "",
-            query
-        )
-        query = re.sub(r"[\u200c\u200d\ufeff]", "", query)
+        query = re.sub(r"ಯೂಟ್ಯೂಬ್", "", text)
+        query = re.sub(r"ಹುಡುಕು|ಹುಡುಕಿ|ಹುಡುಕಲು", "", query)
         query = re.sub(r"ದಲ್ಲಿ|ನಲ್ಲಿ|ಗೆ", "", query)
-        query = query.strip(" \t.,!?")
-        query = " ".join(query.split())
+        query = re.sub(r"[\u200c\u200d\ufeff]", "", query)
 
-        return "YOUTUBE_SEARCH", query
+        return "YOUTUBE_SEARCH", " ".join(query.split()).strip(" \t.,!?")
+
+    # ==========================================
+    # GOOGLE SEARCH PATTERNS
+    # ==========================================
 
     google_patterns = [
         r"^google\s+(.+)$",
-        r"^search google for\s+(.+)$",
+        r"^search\s+google\s+for\s+(.+)$",
+        r"^(?:search|find|look\s+for)\s+(.+?)\s+(?:on|in)\s+google$",
+        r"^(.+?)\s+(?:on|in)\s+google$",
     ]
-
-    youtube_patterns = [
-    r"^youtube\s+(.+)$",
-    r"^search youtube for\s+(.+)$",
-    r"^searching youtube for\s+(.+)$",
-    r"^find\s+(.+)\s+on youtube$",
-]
 
     for pattern in google_patterns:
         match = re.match(pattern, text, flags=re.IGNORECASE)
+
         if match:
-            return "GOOGLE_SEARCH", match.group(1).strip()
+            query = match.group(1).strip()
+            return "GOOGLE_SEARCH", query
+
+    # ==========================================
+    # YOUTUBE SEARCH PATTERNS
+    # ==========================================
+
+    youtube_patterns = [
+        r"^youtube\s+(.+)$",
+        r"^search\s+youtube\s+for\s+(.+)$",
+        r"^searching\s+youtube\s+for\s+(.+)$",
+        r"^(?:search|find|look\s+for)\s+(.+?)\s+(?:on|in)\s+youtube$",
+        r"^(.+?)\s+(?:on|in)\s+youtube$",
+    ]
 
     for pattern in youtube_patterns:
         match = re.match(pattern, text, flags=re.IGNORECASE)
+
         if match:
-            return "YOUTUBE_SEARCH", match.group(1).strip(" \t.,!?")
+            query = match.group(1).strip()
+            return "YOUTUBE_SEARCH", query
 
     return None, None
 
@@ -2100,6 +2126,48 @@ def chat(request: ChatRequest):
     
     normalized_message = user_message.strip().lower()
 
+    # Handle explicit Google/YouTube searches BEFORE any command classifier
+    # or Ollama request. This keeps simple searches fast and avoids AI 500 errors.
+    special_intent, search_query = extract_special_search_query(user_message)
+
+    if special_intent and search_query:
+        print("SPECIAL SEARCH:", special_intent)
+        print("SEARCH QUERY:", search_query)
+
+        import webbrowser
+        from urllib.parse import quote_plus
+
+        if special_intent == "GOOGLE_SEARCH":
+            url = "https://www.google.com/search?q=" + quote_plus(search_query)
+            if response_language == "Kannada":
+                confirmation = f"ಗೂಗಲ್‌ನಲ್ಲಿ {search_query} ಹುಡುಕಲಾಗುತ್ತಿದೆ."
+            else:
+                confirmation = f"Searching Google for {search_query}."
+
+        elif special_intent == "YOUTUBE_SEARCH":
+            url = "https://www.youtube.com/results?search_query=" + quote_plus(search_query)
+            if response_language == "Kannada":
+                confirmation = f"ಯೂಟ್ಯೂಬ್‌ನಲ್ಲಿ {search_query} ಹುಡುಕಲಾಗುತ್ತಿದೆ."
+            else:
+                confirmation = f"Searching YouTube for {search_query}."
+        else:
+            url = None
+            confirmation = ""
+
+        if url:
+            try:
+                webbrowser.open(url)
+                print("SEARCH URL OPENED:", url)
+                return {"response": confirmation, "web_results": []}
+            except Exception as error:
+                print("BROWSER OPEN ERROR:", repr(error))
+                fallback = (
+                    "ಬ್ರೌಸರ್ ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
+                    if response_language == "Kannada"
+                    else "I couldn't open the browser. Please try again."
+                )
+                return {"response": fallback, "web_results": []}
+
     # Direct Kannada intent overrides
     intent = None
 
@@ -2190,7 +2258,6 @@ def chat(request: ChatRequest):
 
 
 
-
     # ==================================================
 
     # STEP 2
@@ -2224,58 +2291,7 @@ def chat(request: ChatRequest):
         intent = "MUTE_VOLUME"
 
 
-    # ==================================================
-
-       # ==================================================
-    # SPECIAL SEARCHES
-    # ==================================================
-
-    special_intent, search_query = extract_special_search_query(
-        user_message
-    )
-
-    if special_intent:
-        print("SPECIAL SEARCH:", special_intent)
-        print("SEARCH QUERY:", search_query)
-
-        import webbrowser
-        from urllib.parse import quote_plus
-
-        if special_intent == "GOOGLE_SEARCH":
-            url = (
-                "https://www.google.com/search?q="
-                + quote_plus(search_query)
-            )
-            webbrowser.open(url)
-
-            confirmation = (
-                f"ಗೂಗಲ್‌ನಲ್ಲಿ {search_query} ಹುಡುಕಲಾಗುತ್ತಿದೆ."
-                if response_language == "Kannada"
-                else f"Searching Google for {search_query}."
-            )
-
-            return {
-                "response": confirmation,
-                "web_results": []
-            }
-
-        elif special_intent == "YOUTUBE_SEARCH":
-            url = (
-                "https://www.youtube.com/results?search_query="
-                + quote_plus(search_query)
-            )
-            webbrowser.open(url)
-
-            confirmation = (
-                f"ಯೂಟ್ಯೂಬ್‌ನಲ್ಲಿ {search_query} ಹುಡುಕಲಾಗುತ್ತಿದೆ."
-                if response_language == "Kannada"
-                else f"Searching YouTube for {search_query}."
-            )
-
-            return {
-                "response": confirmation,
-                "web_results": []
-            }
+   
     # ==================================================
 
     # STEP 3
